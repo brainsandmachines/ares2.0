@@ -10,7 +10,6 @@ convnext_base_dvd_b_l1_4_init0,aa_sweep/sweep_excludes.csv: 2026-10-07 catastrop
 convnext_base_dvd_b_l2_cont4to6_init1_contepoch,aa_sweep/sweep_excludes.csv: 2026-10-07 collapsed (AA 0.10); not retrained -- see completion_runs_plan.md
 vit_b_cvst_l2trades_4_init1,"aa_sweep/sweep_excludes.csv: 2026-10-07 gradient masking (AA 12.01, ep113; eps6 cont scores 17.4); replaced by vit_b_cvst/l2trades_4_init2 -- see completion_runs_plan.md"
 swin_b_linftrades_4_init2,"2026-11-09 gradient masking under PGD 3 (AA 0.00 on best/last/advbest, clean 83); retraining from periodic epoch_0045 with PGD 5 -- drop this row once the retrain's AA is verified"
-convnext_base_dvd_b_l2_2_init2,"2026-11-09 gradient masking under PGD 3 (AA 0.00 on best/last/advbest, clean 71); retraining from periodic epoch_0150 with PGD 5 -- drop this row once the retrain's AA is verified"
 swin_b_l2trades_4_init2,"2026-11-09 suspected gradient masking under PGD 3 (PGD-val 60-66 vs AA l2@4 5.4/1.4/8.3 at ep96/144/149); retraining from periodic epoch_0105 with PGD 5 -- drop this row once the retrain's AA is verified"
 convnext_base_linf_4_init4,"2026-11-26 gradient masking under PGD 3 (AA 0.00-0.10 on best/last/advbest, clean 80); retraining from scratch with PGD 5 -- drop this row once the retrain's AA is verified"
 convnext_base_l2_4_init4,"2026-11-26 gradient masking under PGD 3 (AA ~0.1 on best/last/advbest); retraining from scratch with PGD 5 -- drop this row once the retrain's AA is verified"
