@@ -37,6 +37,18 @@ gradient-masked runs ``aa_sweep/sweep_excludes.csv`` lists. An excluded model is
 exported and never indexed. Because the upload sends the whole mirror, ``--upload`` refuses
 while an excluded model still has a mirror dir: move it out (and delete it from the Hub)
 first.
+
+**A second repo for a fixed subset** (e.g. a paper's models): ``--models-json`` keeps only
+the models a JSON list names (``{"models": [{"model_name": ..., "checkpoint": ...}]}``, the
+``epsilon_bounded_contstim/model_zoo/models_*.json`` format) and must go with its own
+``--mirror`` and ``--repo``. It refuses to run if a listed model is not in the zoo, is
+hf-excluded, or is pinned to a different checkpoint than the zoo now blesses -- so the repo
+holds exactly the weights the subset's results were measured on. The repo is created
+private (see ``upload``); making it public later is a visibility switch on the Hub.
+
+    python -m model_store.hf_export --models-json .../models_exp6_22.json \\
+        --mirror /mnt/data4t/hf_adversarial_paper_models \\
+        --repo BrainsAndMachinesLab/adversarial-paper-models [--apply [--upload]]
 """
 
 from __future__ import annotations
@@ -125,6 +137,47 @@ def excluded_reason(name: str, excludes: dict[str, str]) -> Optional[str]:
     """The hf_excludes.csv reason keeping ``name`` off the Hub, or None."""
     hit = next((p for p in excludes if fnmatch.fnmatchcase(name, p)), None)
     return None if hit is None else excludes[hit]
+
+
+def load_models_json(path: Path) -> dict[str, dict]:
+    """``{model_name: entry}`` from a ``{"models": [...]}`` (or bare list) model JSON."""
+    data = json.loads(path.read_text())
+    entries = data.get("models") if isinstance(data, dict) else data
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{path}: no 'models' list")
+    out: dict[str, dict] = {}
+    for entry in entries:
+        name = entry.get("model_name") or entry.get("model") or entry.get("name")
+        if not name:
+            raise ValueError(f"{path}: an entry has no model_name: {entry!r}")
+        if name in out:
+            raise ValueError(f"{path}: {name} is listed twice")
+        out[name] = entry
+    return out
+
+
+def select_models(rows: list[dict], wanted: dict[str, dict],
+                  excludes: dict[str, str]) -> tuple[list[dict], list[str]]:
+    """The manifest rows ``wanted`` names, plus every reason the selection can't be published.
+
+    An entry's ``checkpoint``, when it has one, must resolve to the same file as the zoo
+    row's ``target``: otherwise the zoo now blesses a different checkpoint than the one the
+    list's results were measured on, and publishing would silently swap the weights.
+    """
+    by_name = {r["model"]: r for r in rows}
+    errors = []
+    for name, entry in wanted.items():
+        row = by_name.get(name)
+        if row is None:
+            errors.append(f"{name}: not in the zoo manifest")
+            continue
+        reason = excluded_reason(name, excludes)
+        if reason is not None:
+            errors.append(f"{name}: hf-excluded ({reason})")
+        pinned = entry.get("checkpoint")
+        if pinned and os.path.realpath(pinned) != os.path.realpath(row["target"]):
+            errors.append(f"{name}: the list pins {pinned}, but the zoo blesses {row['target']}")
+    return [r for r in rows if r["model"] in wanted], errors
 
 
 def plan(rows: list[dict], mirror: Path, only: Optional[list[str]] = None,
@@ -361,7 +414,56 @@ def _threat_label(tm: Optional[dict]) -> str:
     return label if tm.get("domain", "pixel") == "pixel" else f"{label} ({tm['domain']})"
 
 
-def write_index(mirror: Path, metas: list[dict], repo: str) -> None:
+METHOD_LABELS = {"madry": "Madry PGD", "v1": "Madry PGD", "trades": "TRADES",
+                 "gradnorm": "GradNorm"}
+NORM_LABELS = {"l1": "L1", "l2": "L2", "linf": "L∞"}
+TIMM_PLAIN = ("convnext_base", "swin_base_patch4_window7_224")
+TIMM_CALL = "`timm.create_model(arch, pretrained=False, num_classes=1000)`"
+
+
+def _join(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _card_summary(metas: list[dict]) -> str:
+    """"clean baselines and models adversarially trained with Madry PGD under L2 and L∞ ..."."""
+    parts = []
+    if any(m.get("threat_model") is None for m in metas):
+        parts.append("clean baselines")
+    adv = [m for m in metas if m.get("threat_model")]
+    if adv:
+        order = list(METHOD_LABELS)
+        protocols = sorted({m["protocol"] for m in adv},
+                           key=lambda p: (order.index(p) if p in order else len(order), p))
+        methods = list(dict.fromkeys(METHOD_LABELS.get(p, p) for p in protocols))
+        present = {m["threat_model"]["norm"] for m in adv}
+        norms = [NORM_LABELS[n] for n in NORM_LABELS if n in present] + \
+            sorted(n for n in present if n not in NORM_LABELS)
+        parts.append(f"models adversarially trained with {_join(methods)} under "
+                     f"{_join(norms)} threat model{'s' if len(norms) > 1 else ''}")
+    return " and ".join(parts) if parts else "no models yet"
+
+
+def _builder_notes(builders: Optional[set]) -> list[str]:
+    """The ``build_model`` bullets for the builder archs present (all of them for None)."""
+    def has(arch: str) -> bool:
+        return builders is None or arch in builders
+    notes = []
+    plain = [a for a in TIMM_PLAIN if has(a)]
+    if plain:
+        notes.append(f"- {', '.join(f'`{a}`' for a in plain)} -- plain timm: {TIMM_CALL}.")
+    if has("vit_b_cvst"):
+        notes.append("- `vit_b_cvst` -- a timm model registered by the ares repo: "
+                     "`import ares.model.vit_convstem`, then "
+                     + ("`timm.create_model` as above." if plain else f"{TIMM_CALL}."))
+    if has("convnext_base_v1"):
+        notes.append("- `convnext_base_v1` -- `ares.model.v1_convnext.V1ConvNeXt("
+                     "backbone_name=\"convnext_base\", ...)` with the `builder.v1` parameters "
+                     "(see `create_model_from_checkpoint` in `data_analysis/final_eval.py`).")
+    return notes
+
+
+def write_index(mirror: Path, metas: list[dict], repo: str, intro: Optional[str] = None) -> None:
     metas = sorted(metas, key=lambda m: m["repo_path"])
 
     out = io.StringIO()
@@ -378,6 +480,19 @@ def write_index(mirror: Path, metas: list[dict], repo: str) -> None:
     _write_text_atomic(mirror / "manifest.csv", out.getvalue())
 
     total_gb = sum(m["weights"]["bytes"] for m in metas) / 1e9
+    # What the card says about methods, norms and builders is derived from the models it
+    # lists, so a subset repo (--models-json) never advertises models it doesn't hold.
+    builders = {(m.get("builder") or {}).get("arch") for m in metas}
+    threats = [m["threat_model"] for m in metas if m.get("threat_model")]
+    norms = {tm["norm"] for tm in threats} or set(NORM_LABELS)
+    has_v1 = "convnext_base_v1" in builders or not metas
+    eps_rules = [rule for norm, rule in (
+        ("linf", "L∞ `eps_internal` = `eps_name`/255"),
+        ("l2", "L2 `eps_internal` = `eps_name`"),
+        ("l1", "L1 `eps_internal` = `eps_name` × 37.5")) if norm in norms]
+    v1_domain = ("`domain: v1_feature` (V1 models) means the training attack perturbed V1 "
+                 "features rather than pixels, and there L2 `eps_internal` = `eps_name` × 10. "
+                 if any(tm.get("domain") == "v1_feature" for tm in threats) or not metas else "")
     card = [
         "---",
         "library_name: pytorch",
@@ -389,9 +504,9 @@ def write_index(mirror: Path, metas: list[dict], repo: str) -> None:
         "",
         f"# {repo.split('/')[-1]}",
         "",
-        f"{len(metas)} ImageNet-1k classifiers ({total_gb:.1f} GB): clean baselines and models "
-        "adversarially trained with Madry PGD, TRADES and GradNorm under L1, L2 and L∞ threat "
-        "models. Each folder holds the **EMA weights** of the checkpoint selected for that model "
+        *([intro.strip(), ""] if intro and intro.strip() else []),
+        f"{len(metas)} ImageNet-1k classifiers ({total_gb:.1f} GB): {_card_summary(metas)}. "
+        "Each folder holds the **EMA weights** of the checkpoint selected for that model "
         "-- the weights every reported score was measured on.",
         "",
         "*This file is generated by `model_store/hf_export.py` in the ares repo; edit that, "
@@ -407,8 +522,8 @@ def write_index(mirror: Path, metas: list[dict], repo: str) -> None:
         "",
         "`metadata.json` fields worth knowing:",
         "",
-        "- `builder.arch` -- the model constructor name (`builder.v1` holds the V1 front-end "
-        "parameters for `*_v1` models).",
+        "- `builder.arch` -- the model constructor name"
+        + (" (`builder.v1` holds the V1 front-end parameters for `*_v1` models)." if has_v1 else "."),
         "- `preprocessing` -- `mean`/`std`/`input_size`/`crop_pct`/`interpolation` used in "
         "training and evaluation. **Normalization is not inside the model**: feed it "
         "`(x - mean) / std` of a [0, 1] image, or wrap it in a normalizing layer so attacks "
@@ -416,10 +531,8 @@ def write_index(mirror: Path, metas: list[dict], repo: str) -> None:
         "- `threat_model` -- the norm and ε the model was trained against (`null` for clean "
         "baselines), with ε twice: `eps_name` in the units model names use (1, 2, 4, 6, 8) "
         "and `eps_internal`, the value the attack used on [0, 1] images before "
-        "normalization -- L∞ `eps_internal` = `eps_name`/255, L2 `eps_internal` = "
-        "`eps_name`, L1 `eps_internal` = `eps_name` × 37.5. `domain: v1_feature` (V1 models) "
-        "means the training attack perturbed V1 features rather than pixels, and there L2 "
-        "`eps_internal` = `eps_name` × 10. `training.attack` is the raw training config.",
+        f"normalization -- {', '.join(eps_rules)}. {v1_domain}"
+        "`training.attack` is the raw training config.",
         "- `checkpoint_kind` -- which saved checkpoint was selected: `best` (`model_best`), "
         "`advbest` (`model_best_adv`) or `last`. `best_score` is the score (%) the job "
         "database recorded for that choice: AutoAttack robust accuracy at the trained threat "
@@ -444,13 +557,7 @@ def write_index(mirror: Path, metas: list[dict], repo: str) -> None:
         "",
         "`build_model` depends on `builder.arch`:",
         "",
-        "- `convnext_base`, `swin_base_patch4_window7_224` -- plain timm: "
-        "`timm.create_model(arch, pretrained=False, num_classes=1000)`.",
-        "- `vit_b_cvst` -- a timm model registered by the ares repo: `import ares.model.vit_convstem`, "
-        "then `timm.create_model` as above.",
-        "- `convnext_base_v1` -- `ares.model.v1_convnext.V1ConvNeXt(backbone_name=\"convnext_base\", ...)` "
-        "with the `builder.v1` parameters (see `create_model_from_checkpoint` in "
-        "`data_analysis/final_eval.py`).",
+        *_builder_notes(builders if metas else None),
         "",
         "## Models",
     ]
@@ -508,11 +615,24 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--excludes", type=Path, default=HF_EXCLUDES_CSV,
                     help="pattern,reason CSV of zoo models never published to the Hub")
     ap.add_argument("--num-workers", type=int, default=None, help="upload workers")
+    ap.add_argument("--models-json", type=Path, default=None,
+                    help="publish only the models this JSON lists (a subset repo: needs its "
+                         "own --mirror and --repo)")
+    ap.add_argument("--card-intro", type=Path, default=None,
+                    help="markdown inserted under the model card's title (paper, citation, "
+                         "license)")
     args = ap.parse_args(argv)
 
     if args.upload and not args.apply:
         print("[hf] ERROR: --upload needs --apply", file=sys.stderr)
         return 2
+    if args.models_json and (args.mirror.resolve() == MIRROR_ROOT.resolve()
+                             or args.repo == HF_REPO):
+        print(f"[hf] ERROR: --models-json publishes a subset: give it its own --mirror and "
+              f"--repo (not {MIRROR_ROOT} / {HF_REPO}, whose index it would shrink)",
+              file=sys.stderr)
+        return 2
+    intro = args.card_intro.read_text() if args.card_intro else None
     if not args.manifest.is_file():
         print(f"[hf] ERROR: {args.manifest} missing -- run the zoo pass first", file=sys.stderr)
         return 1
@@ -523,6 +643,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     excludes = load_excludes(args.excludes)
+    if args.models_json:
+        wanted = load_models_json(args.models_json)
+        rows, errors = select_models(rows, wanted, excludes)
+        for e in errors:
+            print(f"[hf] ERROR {e}", file=sys.stderr)
+        if errors:
+            print(f"[hf] {len(errors)} problem(s) with {args.models_json} -- nothing written",
+                  file=sys.stderr)
+            return 1
+        print(f"[hf] {args.models_json}: {len(rows)} models")
     items = plan(rows, args.mirror, args.only, force=args.force, excludes=excludes)
     orphans = find_orphans(args.mirror, (args.mirror / repo_path(r["relpath"]) for r in rows))
     by_status: dict[str, list[Item]] = {}
@@ -570,7 +700,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     # run's --only selection -- so a partial export never shrinks the model card.
     current = [i for i in plan(rows, args.mirror, excludes=excludes) if i.status == "unchanged"]
     metas = [m for m in (_read_meta(i.dest) for i in current) if m is not None]
-    write_index(args.mirror, metas, args.repo)
+    write_index(args.mirror, metas, args.repo, intro)
     print(f"[hf] {_now()} index written: {len(metas)} models in manifest.csv / README.md")
 
     if failed:

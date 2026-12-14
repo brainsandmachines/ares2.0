@@ -272,3 +272,122 @@ def test_excludes_match_the_model_name_case_sensitively():
     assert hf_export.excluded_reason("swin_b_linftrades_4_init1", excludes) == "collapsed"
     assert hf_export.excluded_reason("swin_b_linftrades_4_init2", excludes) is None
     assert hf_export.excluded_reason("SWIN_B_LINFTRADES_4_INIT1", excludes) is None
+
+
+# --- a subset repo (--models-json) ----------------------------------------------------------
+
+PAPER_REPO = "Lab/paper-models"
+
+
+def _models_json(tmp_path: Path, entries: list[dict]) -> Path:
+    path = tmp_path / "models_paper.json"
+    path.write_text(__import__("json").dumps({"description": "t", "models": entries}))
+    return path
+
+
+def _subset_args(tmp_path: Path, manifest: Path, models_json: Path, *extra: str) -> list[str]:
+    return ["--manifest", str(manifest), "--mirror", str(tmp_path / "paper_mirror"),
+            "--repo", PAPER_REPO, "--hash-cache", str(tmp_path / "sha.jsonl"),
+            "--models-json", str(models_json), *extra]
+
+
+def test_models_json_publishes_exactly_the_listed_models(tmp_path, uploads, capsys):
+    rows = [_row(tmp_path, n, seed=i)[0] for i, n in enumerate(("a_init0", "b_init0", "c_init0"))]
+    manifest = _manifest(tmp_path, rows)
+    listed = _models_json(tmp_path, [{"model_name": "a_init0", "checkpoint": rows[0]["target"]},
+                                     {"model_name": "c_init0"}])
+
+    assert hf_export.main(_subset_args(tmp_path, manifest, listed, "--apply", "--upload")) == 0
+
+    mirror = tmp_path / "paper_mirror"
+    assert sorted(p.name for p in (mirror / "convnext_base/madry/l2").iterdir()) == \
+        ["a_init0", "c_init0"]
+    index = (mirror / "manifest.csv").read_text()
+    assert "a_init0" in index and "c_init0" in index and "b_init0" not in index
+    assert "b_init0" not in (mirror / "README.md").read_text()
+    assert uploads == [(mirror, PAPER_REPO)]
+    assert "ORPHAN" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("problem", ["missing", "excluded", "other-checkpoint"])
+def test_models_json_refuses_a_list_it_cannot_publish_as_pinned(tmp_path, uploads, capsys, problem):
+    a, _ = _row(tmp_path, "a_init0")
+    manifest = _manifest(tmp_path, [a])
+    entry = {"model_name": "a_init0", "checkpoint": a["target"]}
+    extra: list[str] = []
+    if problem == "missing":
+        entry = {"model_name": "gone_init0"}
+    elif problem == "excluded":
+        extra = ["--excludes", str(_excludes(tmp_path, "a_*"))]
+    else:
+        entry["checkpoint"] = str(Path(a["target"]).with_name("model_best.pth.tar"))
+
+    rc = hf_export.main(_subset_args(tmp_path, manifest, _models_json(tmp_path, [entry]),
+                                     "--apply", "--upload", *extra))
+
+    assert rc == 1
+    assert not (tmp_path / "paper_mirror").exists()
+    assert uploads == []
+    err = capsys.readouterr().err
+    assert {"missing": "not in the zoo manifest", "excluded": "hf-excluded",
+            "other-checkpoint": "but the zoo blesses"}[problem] in err
+
+
+def test_models_json_refuses_the_full_repo_mirror_or_repo(tmp_path, uploads):
+    a, _ = _row(tmp_path, "a_init0")
+    manifest = _manifest(tmp_path, [a])
+    listed = _models_json(tmp_path, [{"model_name": "a_init0"}])
+    # Default --repo with a private mirror, and default --mirror with a private repo.
+    assert hf_export.main(["--manifest", str(manifest), "--mirror", str(tmp_path / "m"),
+                           "--models-json", str(listed)]) == 2
+    assert hf_export.main(["--manifest", str(manifest), "--repo", PAPER_REPO,
+                           "--models-json", str(listed)]) == 2
+
+
+def test_models_json_rejects_a_name_listed_twice(tmp_path):
+    listed = _models_json(tmp_path, [{"model_name": "a"}, {"model_name": "a"}])
+    with pytest.raises(ValueError, match="listed twice"):
+        hf_export.load_models_json(listed)
+
+
+def _meta(arch: str, builder: str, protocol: str, norm: str = "", domain: str = "pixel") -> dict:
+    tm = None if not norm else {"norm": norm, "eps_name": 4.0, "eps_internal": 4.0,
+                                "domain": domain}
+    return {"name": f"{arch}_{protocol}_{norm}", "repo_path": f"{arch}/{protocol}/{norm}/x",
+            "arch": arch, "protocol": protocol, "norm": norm or None, "threat_model": tm,
+            "builder": {"arch": builder}, "checkpoint_kind": "best", "epoch": 1,
+            "best_score": 50.0, "weights": {"bytes": 10, "parameters": 1, "sha256": "w"},
+            "source": {"sha256": "s"}}
+
+
+def test_card_describes_only_the_models_it_lists(tmp_path):
+    metas = [_meta("convnext_base", "convnext_base", "baseline"),
+             _meta("convnext_base", "convnext_base", "madry", "l2"),
+             _meta("convnext_base", "convnext_base", "madry", "linf")]
+    intro = "Models of *the adversarial paper*."
+    hf_export.write_index(tmp_path, metas, PAPER_REPO, intro)
+    card = (tmp_path / "README.md").read_text()
+
+    assert ("clean baselines and models adversarially trained with Madry PGD under L2 and L∞ "
+            "threat models.") in card
+    assert "# paper-models\n\nModels of *the adversarial paper*.\n" in card
+    for absent in ("TRADES", "GradNorm", "L1", "vit_b_cvst", "swin_base", "V1", "37.5"):
+        assert absent not in card, absent
+    assert "- `convnext_base` -- plain timm:" in card
+
+
+def test_card_for_the_full_zoo_keeps_its_wording():
+    metas = [_meta("convnext_base", "convnext_base", "baseline"),
+             _meta("convnext_base", "convnext_base", "madry", "l1"),
+             _meta("convnext_base", "convnext_base", "trades", "l2"),
+             _meta("convnext_base", "convnext_base", "gradnorm", "linf"),
+             _meta("convnext_base", "convnext_base_v1", "v1", "l2", "v1_feature"),
+             _meta("swin_b", "swin_base_patch4_window7_224", "madry", "l2"),
+             _meta("vit_b_cvst", "vit_b_cvst", "trades", "linf")]
+    assert hf_export._card_summary(metas) == (
+        "clean baselines and models adversarially trained with Madry PGD, TRADES and "
+        "GradNorm under L1, L2 and L∞ threat models")
+    notes = "\n".join(hf_export._builder_notes({m["builder"]["arch"] for m in metas}))
+    assert notes == "\n".join(hf_export._builder_notes(None))
+    assert "`convnext_base`, `swin_base_patch4_window7_224` -- plain timm" in notes
+    assert "`timm.create_model` as above" in notes and "V1ConvNeXt" in notes

@@ -340,6 +340,34 @@ proposals mailed before the gate existed. It then exports and uploads exactly th
 `verify_hf --forward` on them, and marks the proposal `uploaded` (or `failed`, which can be
 approved again).
 
+### A subset repo: the adversarial paper's models
+
+Hugging Face sets visibility per repo, so a set of models meant to go public on its own
+(a paper's models) gets **its own repo and its own mirror**. `--models-json` takes a
+`models_*.json` list from `epsilon_bounded_contstim/model_zoo/` and publishes only those
+models. It refuses to run in three cases: a listed model is not in the zoo, it is in
+`hf_excludes.csv`, or its pinned `checkpoint` is not the file the zoo now blesses. It also
+refuses the default `--mirror`/`--repo`, whose index it would shrink. The model card
+describes only the methods, norms and archs the subset holds. `--card-intro FILE` adds a
+paragraph under the title, for the citation and license.
+
+```bash
+J=~/Documents/epsilon_bounded_contstim/model_zoo/models_exp6_22.json   # 2 baselines + madry l2/linf
+python -m model_store.hf_export --models-json $J \
+    --mirror /mnt/data4t/hf_adversarial_paper_models \
+    --repo BrainsAndMachinesLab/adversarial-paper-models               # dry run; then --apply --upload
+python -m model_store.verify_hf --models-json $J --forward \
+    --mirror /mnt/data4t/hf_adversarial_paper_models \
+    --repo BrainsAndMachinesLab/adversarial-paper-models               # report: logs/reorg/hf_verify_<json stem>.csv
+```
+
+The upload creates the repo **private**. To publish after the paper is out, use Settings →
+Change visibility on the Hub, or
+`HfApi().update_repo_settings("BrainsAndMachinesLab/adversarial-paper-models", private=False)`.
+Nothing is re-uploaded, and a later re-run never makes it private again. The weekly
+`hf_proposal` flow uses the default mirror and repo, so it never touches this repo; it
+changes only when you re-run the command above.
+
 ## Tests
 
 ```bash

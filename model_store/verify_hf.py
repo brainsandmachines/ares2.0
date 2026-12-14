@@ -46,7 +46,8 @@ from .dedupe_report import LOG_DIR, _now
 from .epochs import checkpoint_epoch
 from .hashes import DEFAULT_CACHE, HashCache
 from .hf_export import (HF_EXCLUDES_CSV, HF_REPO, META_FILE, MIRROR_ROOT, WEIGHTS_FILE,
-                        excluded_reason, load_manifest, repo_path)
+                        excluded_reason, load_manifest, load_models_json, repo_path,
+                        select_models)
 
 DEFAULT_CSV = LOG_DIR / "hf_verify.csv"
 FORWARD_BATCH = 8
@@ -308,12 +309,23 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--out-csv", type=Path, default=DEFAULT_CSV)
     ap.add_argument("--out-md", type=Path, default=None, help="also write the model list here")
+    ap.add_argument("--models-json", type=Path, default=None,
+                    help="verify a subset repo (hf_export --models-json): only these models")
     args = ap.parse_args(argv)
 
     rows = load_manifest(args.manifest)
+    excludes = load_excludes(args.excludes)
+    if args.models_json:
+        rows, errors = select_models(rows, load_models_json(args.models_json), excludes)
+        for e in errors:
+            print(f"[verify] ERROR {e}", file=sys.stderr)
+        if errors:
+            return 1
+        if args.out_csv == DEFAULT_CSV:  # keep the full repo's report intact
+            args.out_csv = DEFAULT_CSV.with_name(f"hf_verify_{args.models_json.stem}.csv")
+    known = {repo_path(r["relpath"]) for r in rows}
     if args.only:
         rows = [r for r in rows if any(fnmatch.fnmatch(r["relpath"], g) for g in args.only)]
-    excludes = load_excludes(args.excludes)
     facts = zoo_rows(rows)
 
     from huggingface_hub import HfApi
@@ -328,7 +340,6 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     # Hub dirs no zoo row accounts for (an excluded model still on the Hub is already a
     # per-model problem above).
-    known = {repo_path(r["relpath"]) for r in load_manifest(args.manifest)}
     extras = [] if args.only else sorted(hub_model_dirs(index) - known)
 
     if args.forward:
