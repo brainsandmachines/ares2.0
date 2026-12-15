@@ -19,13 +19,17 @@
 # is rerouted to `gpu` (max 5 GPUs/user, shared with sjm-eval and pe_*), >=24GB cards only, no
 # *-pheno-* nodes, no dt-3090-01 / cs-3090-01 (no /groups mount).
 #
+# Cost (measured 2026-12-15): the trained cell takes ~2.3-2.7h per 1024 images at bsz 128 on a 48GB
+# card, so ~110-130 GPU-h per model (~6h per 2,500-image chunk). Hence the 7-day limit: a model
+# finishes inside one job; one that does not resumes at its next chunk on resubmit.
+#
 #SBATCH --job-name=aa-fullval
 #SBATCH --partition=main
 #SBATCH --gpus=1
 #SBATCH --constraint="rtx_3090|rtx_4090|rtx_6000|rtx_pro_6000"
 #SBATCH --exclude=cs-pheno-[01-12],ise-pheno-[01-12],dt-3090-01,cs-3090-01
 #SBATCH --array=1-20%5
-#SBATCH --time=2-00:00:00
+#SBATCH --time=7-00:00:00
 #SBATCH --signal=B:TERM@120
 #SBATCH --mail-type=FAIL
 #SBATCH --mail-user=ashtomer@post.bgu.ac.il
