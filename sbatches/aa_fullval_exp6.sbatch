@@ -61,8 +61,11 @@ if [[ ! -d "$VAL_DIR" ]]; then
     echo "[ERROR] ImageNet val dir is not available on host $(hostname): $VAL_DIR" >&2
     exit 1
 fi
-# Same geometry rule as the 1024 sweep (aa_sweep/scripts/aa_queue_task.sh): 128 on >=45GB, 32 on 24GB.
-if (( GPU_TOTAL >= 45000 )); then BSZ="${FULLVAL_BATCH_SIZE:-128}"; else BSZ="${FULLVAL_BATCH_SIZE:-32}"; fi
+# 128 on >=45GB cards; 64 on 24GB ones. The 1024 sweep uses 32 there, but AA's Square stage runs a
+# fixed number of steps per batch, so 32 made a 4090 ~30h/model, at 9GB of 24GB used (2026-12-15).
+# An OOM batch is split in half and retried (run_autoattack_with_fallback), and batch size never
+# changes which images are attacked or how, so chunks run at different sizes stay comparable.
+if (( GPU_TOTAL >= 45000 )); then BSZ="${FULLVAL_BATCH_SIZE:-128}"; else BSZ="${FULLVAL_BATCH_SIZE:-64}"; fi
 
 source "$REPO/sbatches/train_launcher_lib.sh"
 module load anaconda
