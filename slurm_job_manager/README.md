@@ -98,7 +98,8 @@ python -m slurm_job_manager.status --db $SJM_DB                 # monitor
 python -m slurm_job_manager.monitor                            # (botero) escalate failures
 ```
 
-Change occupied GPUs: `scancel` the array and resubmit with a new `--array=1-200%K`.
+Change occupied GPUs: `scontrol update JobId=<array> ArrayTaskThrottle=K` on the live array, or
+`scancel --state=PENDING` it and resubmit with a new `--array=1-1000%K` (rtx_pro_6000 default: %10).
 
 ## Eval lane (`sjm-eval` on `main`)
 

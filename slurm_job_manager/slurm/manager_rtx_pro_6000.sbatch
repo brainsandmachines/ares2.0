@@ -5,7 +5,9 @@
 # an `sjm-eval` job on `main` (manager_eval_main.sbatch), which runs the full AA sweep +
 # writes the DB best score -> exit. The 96GB cards only ever train.
 #
-# Adjust GPU count by editing --array=1-200%K (K = concurrent GPUs) and resubmit.
+# Adjust GPU count by editing --array=1-1000%K (K = concurrent GPUs) and resubmit, or live with
+# `scontrol update JobId=<array> ArrayTaskThrottle=K`. 1-1000 (MaxArraySize=1001) so a DB-wedge
+# crash loop (each task dies in ~6 min) cannot exhaust the task range in a day.
 #
 #   sbatch slurm_job_manager/slurm/manager_rtx_pro_6000.sbatch
 #
@@ -13,7 +15,7 @@
 #SBATCH --partition=rtx_pro_6000
 #SBATCH --qos=golan-neuro
 #SBATCH --gres=gpu:1
-#SBATCH --array=1-200%8
+#SBATCH --array=1-1000%10
 #SBATCH --time=14-00:00:00
 #SBATCH --signal=B:TERM@120
 #SBATCH --mail-type=FAIL
